@@ -1,0 +1,124 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp-agent-worker
+  labels:
+    app: mcp-agent-worker
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: mcp-agent-worker
+  template:
+    metadata:
+      labels:
+        app: mcp-agent-worker
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        # Local distributed MCP policy enforcement sidecar (<64MB memory budget)
+        - name: mcp-policy-sidecar
+          image: us-docker.pkg.dev/PROJECT_ID/mcp/mcp-policy-sidecar:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: proxy
+              containerPort: 8080
+              protocol: TCP
+            - name: admin
+              containerPort: 8081
+              protocol: TCP
+          env:
+            - name: PROXY_ADDR
+              value: ":8080"
+            - name: ADMIN_ADDR
+              value: ":8081"
+            - name: UPSTREAM_URL
+              value: "http://127.0.0.1:9000"
+            - name: REGISTRY_URL
+              value: "https://mcp-registry.internal/v1/policies/bundle"
+            - name: POLICY_POLL_INTERVAL
+              value: "1s"
+            - name: POLICY_SYNC_TIMEOUT
+              value: "2s"
+            - name: POLICY_MAX_RETRY_BACKOFF
+              value: "1500ms"
+            - name: POLICY_CACHE_PATH
+              value: "/var/cache/mcp-policy/bundle.json"
+            - name: GOMEMLIMIT
+              value: "48MiB"
+            - name: GOGC
+              value: "50"
+            - name: NODE_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "64Mi"
+              ephemeral-storage: "64Mi"
+            limits:
+              cpu: "250m"
+              memory: "64Mi"
+              ephemeral-storage: "64Mi"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: policy-cache
+              mountPath: /var/cache/mcp-policy
+          startupProbe:
+            httpGet:
+              path: /startupz
+              port: admin
+            periodSeconds: 1
+            timeoutSeconds: 1
+            failureThreshold: 15
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: admin
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: admin
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+
+        # Local MCP agent / tool worker listening on loopback only
+        - name: mcp-worker
+          image: us-docker.pkg.dev/PROJECT_ID/mcp/mcp-worker:latest
+          ports:
+            - name: worker
+              containerPort: 9000
+              protocol: TCP
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+      volumes:
+        - name: policy-cache
+          emptyDir:
+            sizeLimit: 16Mi
